@@ -45,6 +45,12 @@ Surely Not is a native iPhone app for Sure, the open source finance app you host
 
 Headline: Your Sure server, made for your iPhone.
 
+Styled with Sure's own look: Geist type, Sure's neutral greys (headline second line in Sure's secondary grey #737373 on the #F7F7F7 page) and the Sure logomark.
+
+## Screenshots
+
+`docs/screenshots/`, one PNG per screen at 1206 × 2622 (iPhone 18 Pro, light mode, sample data, 9:41 status bar): Home, Bills, Activity, Plan and Chat. These are the screens in `docs/screens.png`.
+
 ## Social preview
 
 `docs/social-preview.png`, 1280 × 640. Upload it under the repo's Settings → General → Social preview.
