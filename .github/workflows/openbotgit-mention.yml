@@ -1,0 +1,84 @@
+# Forwards @openbotgit mentions to OpenBot (Sure iOS channel).
+# Needs repo secrets OPENBOT_WEBHOOK_URL and OPENBOT_WEBHOOK_SECRET.
+name: openbotgit mention
+
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+  pull_request_target:
+    types: [opened, edited]
+  pull_request_review:
+    types: [submitted]
+  pull_request_review_comment:
+    types: [created, edited]
+
+permissions: {}
+
+concurrency:
+  group: openbotgit-${{ github.event_name }}-${{ github.event.comment.id || github.event.review.id || github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  forward:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Only trusted people, never bots, and only when @openbotgit is in the new text.
+    if: >-
+      !endsWith(github.actor, '[bot]') &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
+        github.event.comment.author_association || github.event.review.author_association ||
+        github.event.issue.author_association || github.event.pull_request.author_association) &&
+      contains(github.event.comment.body || github.event.review.body ||
+        github.event.issue.body || github.event.pull_request.body, '@openbotgit')
+    steps:
+      - name: Send signed event to OpenBot
+        env:
+          WEBHOOK_URL: ${{ secrets.OPENBOT_WEBHOOK_URL }}
+          WEBHOOK_SECRET: ${{ secrets.OPENBOT_WEBHOOK_SECRET }}
+          EVENT_NAME: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          IS_PR: ${{ github.event.pull_request != null || github.event.issue.pull_request != null }}
+          TITLE: ${{ github.event.issue.title || github.event.pull_request.title }}
+          ITEM_URL: ${{ github.event.comment.html_url || github.event.review.html_url || github.event.issue.html_url || github.event.pull_request.html_url }}
+          AUTHOR: ${{ github.event.comment.user.login || github.event.review.user.login || github.event.issue.user.login || github.event.pull_request.user.login }}
+          ASSOC: ${{ github.event.comment.author_association || github.event.review.author_association || github.event.issue.author_association || github.event.pull_request.author_association }}
+          BODY: ${{ github.event.comment.body || github.event.review.body || github.event.issue.body || github.event.pull_request.body }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          DELIVERY_ID: gh-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WEBHOOK_URL}" ] || [ -z "${WEBHOOK_SECRET}" ]; then
+            echo "::warning::OPENBOT_WEBHOOK_URL / OPENBOT_WEBHOOK_SECRET not set; skipping."
+            exit 0
+          fi
+          case "$EVENT_NAME" in
+            pull_request_target) KIND=pull_request ;;
+            *) KIND="$EVENT_NAME" ;;
+          esac
+          body=$(jq -cn \
+            --arg repo "$REPO" --arg kind "$KIND" --arg action "$ACTION" \
+            --arg number "$NUMBER" --arg is_pr "$IS_PR" --arg title "$TITLE" \
+            --arg url "$ITEM_URL" --arg author "$AUTHOR" --arg assoc "$ASSOC" \
+            --arg body "${BODY:0:20000}" --arg head_ref "$HEAD_REF" \
+            --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{type:"github.openbotgit_mention", occurredAt:$at, data:{
+               repository:$repo, kind:$kind, action:$action,
+               number:($number|tonumber? // null), is_pull_request:($is_pr=="true"),
+               title:$title, url:$url, author:$author, author_association:$assoc,
+               body:$body, head_ref:$head_ref}}')
+          ts=$(date +%s)
+          sig=$(printf '%s.%s.%s' "$ts" "$DELIVERY_ID" "$body" \
+            | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" -hex | sed 's/^.*= //')
+          code=$(curl -sS -o /tmp/resp -w '%{http_code}' --retry 3 --retry-all-errors \
+            -X POST "$WEBHOOK_URL" \
+            -H 'Content-Type: application/json' \
+            -H "x-openbot-timestamp: $ts" \
+            -H "x-openbot-delivery-id: $DELIVERY_ID" \
+            -H "x-openbot-signature: sha256=$sig" \
+            --data-binary "$body")
+          echo "OpenBot responded $code"
+          case "$code" in 200|202) ;; *) cat /tmp/resp; exit 1 ;; esac
